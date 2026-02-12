@@ -1,0 +1,102 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  deviceId  String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  familyMembers    FamilyMember[]
+  calculations     Calculation[]
+  pushSubscriptions PushSubscription[]
+}
+
+model FamilyMember {
+  id        String   @id @default(cuid())
+  sessionId String
+  type      String   // INFANT, CHILD, PREGNANT, ADULT, ELDERLY
+  nickname  String
+  doseRateLimit Float  // uSv/h
+  createdAt DateTime @default(now())
+
+  session       Session        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  safetyResults SafetyResult[]
+}
+
+model Calculation {
+  id        String   @id @default(cuid())
+  sessionId String
+  createdAt DateTime @default(now())
+
+  // 검사 정보
+  examinationId String
+  examinationName String
+  nuclideId     String
+  nuclideSymbol String
+
+  // 투여 정보
+  administeredDoseMBq Float
+  administrationTime  DateTime
+  distanceM           Float
+
+  // 환자 정보
+  patientSex    String?
+  patientAge    Int?
+  patientWeight Float?
+
+  // 계산 캐시
+  effectiveHalfLifeH Float
+  effectiveDoseMSv   Float?
+
+  session       Session        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  safetyResults SafetyResult[]
+  notifications Notification[]
+}
+
+model SafetyResult {
+  id             String   @id @default(cuid())
+  calculationId  String
+  familyMemberId String
+  safeTimeHours  Float    // 안전 시점까지의 시간 (hours)
+  safeAt         DateTime // 절대 안전 시각
+
+  calculation  Calculation  @relation(fields: [calculationId], references: [id], onDelete: Cascade)
+  familyMember FamilyMember @relation(fields: [familyMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([calculationId, familyMemberId])
+}
+
+model Notification {
+  id            String   @id @default(cuid())
+  calculationId String
+  type          String   // FAMILY_SAFE, ALL_SAFE, ISOTOPE_CLEARED
+  scheduledAt   DateTime
+  sentAt        DateTime?
+  status        String   @default("PENDING") // PENDING, SENT, FAILED
+
+  title    String
+  body     String
+  familyMemberNickname String?
+
+  calculation Calculation @relation(fields: [calculationId], references: [id], onDelete: Cascade)
+
+  @@index([status, scheduledAt])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  sessionId String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}

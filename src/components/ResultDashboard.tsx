@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { NUCLIDES, DOSE_LIMITS } from "@/data/nuclides";
+import { NUCLIDES, DOSE_LIMITS, PATIENT_DOSE_COEFFICIENTS } from "@/data/nuclides";
 import type { CalculationInput, ExaminationWithMeta, PatientInfo } from "@/types/nuclide";
 import {
   calcResidualActivity,
@@ -9,6 +9,7 @@ import {
   calcSafeTime,
   calcEffectiveHalfLife,
   adjustBiologicalHalfLife,
+  interpolateExcretion,
   getElapsedHours,
   formatDuration,
 } from "@/lib/calculator";
@@ -43,11 +44,26 @@ export default function ResultDashboard({ input, examinations, patient }: Result
     baseBioHL != null ? adjustBiologicalHalfLife(baseBioHL, patient) : undefined;
   const effectiveHL = calcEffectiveHalfLife(nuclide.halfLifeHours, adjustedBioHL);
 
-  const residualActivity = calcResidualActivity(
-    input.administeredDoseMBq,
-    elapsedClamped,
-    effectiveHL,
-  );
+  // 배설 프로파일: 있으면 물리적 반감기 + 배설 모델, 없으면 유효반감기 모델
+  const doseCoeff = PATIENT_DOSE_COEFFICIENTS[exam.id];
+  const excretionProfile = doseCoeff?.excretionProfile;
+  const safeTimeHL = excretionProfile ? nuclide.halfLifeHours : effectiveHL;
+
+  // 잔류 방사능: 배설 프로파일이 있으면 A₀ × (1 - excreted(t)) × (1/2)^(t/T_phys)
+  let residualActivity: number;
+  if (excretionProfile && excretionProfile.length > 0) {
+    const excreted = interpolateExcretion(elapsedClamped, excretionProfile);
+    residualActivity =
+      input.administeredDoseMBq *
+      (1 - excreted) *
+      Math.pow(0.5, elapsedClamped / nuclide.halfLifeHours);
+  } else {
+    residualActivity = calcResidualActivity(
+      input.administeredDoseMBq,
+      elapsedClamped,
+      effectiveHL,
+    );
+  }
 
   const currentDoseRate = calcDoseRate(
     nuclide.gammaConstant,
@@ -145,7 +161,8 @@ export default function ResultDashboard({ input, examinations, patient }: Result
             nuclide.gammaConstant,
             limit.doseRateLimit,
             input.distanceM,
-            effectiveHL,
+            safeTimeHL,
+            excretionProfile,
           );
 
           const remainingHours = safeTime - elapsedClamped;

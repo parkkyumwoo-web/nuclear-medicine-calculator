@@ -79,14 +79,21 @@ export function calcDoseRate(
 
 /**
  * 안전 시점 계산: 선량률이 기준 이하로 떨어지는 시간
- * Ḋ(t) = Γ × A₀ × (1/2)^(t/T½) / d² ≤ limit
- * → t = T½ × log₂(Γ × A₀ / (limit × d²))
+ *
+ * 배설 프로파일이 없는 경우 (해석적 풀이):
+ *   Ḋ(t) = Γ × A₀ × (1/2)^(t/T½) / d² ≤ limit
+ *   → t = T½ × log₂(Γ × A₀ / (limit × d²))
+ *
+ * 배설 프로파일이 있는 경우 (binary search):
+ *   Ḋ(t) = Γ × A₀ × (1 - excreted(t)) × (1/2)^(t/T_phys) / d² ≤ limit
+ *   배설 프로파일이 생물학적 제거를 포함하므로 물리적 반감기만 사용
  *
  * @param a0 - 초기 방사능 (MBq)
  * @param gammaConstant - 감마선량률 상수 (µSv·m²/MBq·h)
  * @param doseLimitUsvH - 선량률 기준 (µSv/h)
  * @param distanceM - 거리 (m)
- * @param halfLifeHours - 반감기 (hours)
+ * @param halfLifeHours - 반감기 (hours). 배설 프로파일 있으면 물리적 반감기, 없으면 유효반감기
+ * @param excretionProfile - 배설 프로파일 (optional)
  * @returns 안전 시점까지의 시간 (hours), 이미 안전하면 0
  */
 export function calcSafeTime(
@@ -95,25 +102,58 @@ export function calcSafeTime(
   doseLimitUsvH: number,
   distanceM: number,
   halfLifeHours: number,
+  excretionProfile?: ExcretionPoint[],
 ): number {
   const initialDoseRate = calcDoseRate(gammaConstant, a0, distanceM);
 
   // 이미 기준 이하라면 0 반환
   if (initialDoseRate <= doseLimitUsvH) return 0;
 
+  // 해석적 풀이 (배설 프로파일 없는 경우의 해, upper bound로도 사용)
   const ratio = initialDoseRate / doseLimitUsvH;
-  const timeHours = halfLifeHours * Math.log2(ratio);
-  return timeHours;
+  const analyticalTime = halfLifeHours * Math.log2(ratio);
+
+  if (!excretionProfile || excretionProfile.length === 0) {
+    return analyticalTime;
+  }
+
+  // Binary search: 배설에 의한 체내 방사능 감소를 반영
+  // f(t) = Γ × A₀ × (1 - excreted(t)) × (1/2)^(t/T_phys) / d² 는 단조감소
+  let lo = 0;
+  let hi = analyticalTime * 1.5;
+  const precision = 0.01; // hours
+
+  while (hi - lo > precision) {
+    const mid = (lo + hi) / 2;
+    const excreted = interpolateExcretion(mid, excretionProfile);
+    const activity = a0 * (1 - excreted) * Math.pow(0.5, mid / halfLifeHours);
+    const doseRate = calcDoseRate(gammaConstant, activity, distanceM);
+
+    if (doseRate > doseLimitUsvH) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  return hi;
 }
 
 /**
  * 감쇠 곡선 데이터 생성
+ *
+ * 배설 프로파일이 있는 경우:
+ *   A(t) = A₀ × (1 - excreted(t)) × (1/2)^(t/T_phys)
+ * 없는 경우:
+ *   A(t) = A₀ × (1/2)^(t/T½)
+ *
  * @param a0 - 초기 방사능 (MBq)
- * @param halfLifeHours - 반감기 (hours)
+ * @param halfLifeHours - 반감기 (hours). 배설 프로파일 있으면 물리적 반감기, 없으면 유효반감기
  * @param gammaConstant - 감마선량률 상수 (µSv·m²/MBq·h)
  * @param distanceM - 거리 (m)
  * @param totalHours - 총 시간 범위 (hours)
  * @param points - 데이터 포인트 수
+ * @param excretionProfile - 배설 프로파일 (optional)
  * @returns DecayDataPoint 배열
  */
 export function generateDecayCurve(
@@ -123,13 +163,23 @@ export function generateDecayCurve(
   distanceM: number,
   totalHours: number,
   points: number = 100,
+  excretionProfile?: ExcretionPoint[],
 ): DecayDataPoint[] {
   const data: DecayDataPoint[] = [];
   const step = totalHours / points;
+  const hasExcretion = excretionProfile && excretionProfile.length > 0;
 
   for (let i = 0; i <= points; i++) {
     const t = i * step;
-    const activity = calcResidualActivity(a0, t, halfLifeHours);
+    let activity: number;
+
+    if (hasExcretion) {
+      const excreted = interpolateExcretion(t, excretionProfile);
+      activity = a0 * (1 - excreted) * Math.pow(0.5, t / halfLifeHours);
+    } else {
+      activity = calcResidualActivity(a0, t, halfLifeHours);
+    }
+
     const doseRate = calcDoseRate(gammaConstant, activity, distanceM);
     data.push({
       timeHours: Math.round(t * 100) / 100,

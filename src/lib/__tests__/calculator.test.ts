@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import type { ExcretionPoint } from "@/types/nuclide";
 import {
   calcResidualActivity,
   calcDoseRate,
@@ -188,6 +189,40 @@ describe("calcSafeTime", () => {
     const safeEffective = calcSafeTime(740, 0.0195, 2.5, 1, effectiveHL);
     expect(safeEffective).toBeLessThan(safePhysical);
   });
+
+  it("should return shorter safe time with excretion profile", () => {
+    // F-18 FDG: physical HL=1.83h, 370 MBq, 1m
+    const physicalHL = 1.83;
+    const excretionProfile: ExcretionPoint[] = [
+      { timeHours: 0, cumulativeExcreted: 0 },
+      { timeHours: 1, cumulativeExcreted: 0.10 },
+      { timeHours: 2, cumulativeExcreted: 0.20 },
+      { timeHours: 4, cumulativeExcreted: 0.30 },
+      { timeHours: 6, cumulativeExcreted: 0.35 },
+      { timeHours: 12, cumulativeExcreted: 0.40 },
+    ];
+
+    const withoutExcretion = calcSafeTime(370, 0.143, 2.5, 1, physicalHL);
+    const withExcretion = calcSafeTime(370, 0.143, 2.5, 1, physicalHL, excretionProfile);
+
+    expect(withExcretion).toBeLessThan(withoutExcretion);
+    expect(withExcretion).toBeGreaterThan(0);
+  });
+
+  it("should fall back to analytical solution with empty excretion profile", () => {
+    const result = calcSafeTime(740, 0.0195, 2.5, 1, 6.01, []);
+    const expected = calcSafeTime(740, 0.0195, 2.5, 1, 6.01);
+    expect(result).toBe(expected);
+  });
+
+  it("should return 0 with excretion profile when already safe", () => {
+    const excretionProfile: ExcretionPoint[] = [
+      { timeHours: 0, cumulativeExcreted: 0 },
+      { timeHours: 1, cumulativeExcreted: 0.50 },
+    ];
+    const result = calcSafeTime(1, 0.0195, 2.5, 1, 6.01, excretionProfile);
+    expect(result).toBe(0);
+  });
 });
 
 describe("generateDecayCurve", () => {
@@ -206,6 +241,41 @@ describe("generateDecayCurve", () => {
     const data = generateDecayCurve(740, 6.01, 0.0195, 1, 24);
     for (let i = 1; i < data.length; i++) {
       expect(data[i].activityMBq).toBeLessThan(data[i - 1].activityMBq);
+    }
+  });
+
+  it("should produce lower activity with excretion profile", () => {
+    const excretionProfile: ExcretionPoint[] = [
+      { timeHours: 0, cumulativeExcreted: 0 },
+      { timeHours: 1, cumulativeExcreted: 0.10 },
+      { timeHours: 2, cumulativeExcreted: 0.20 },
+      { timeHours: 6, cumulativeExcreted: 0.35 },
+      { timeHours: 12, cumulativeExcreted: 0.40 },
+    ];
+    const hl = 1.83; // F-18 physical half-life
+
+    const withoutExcretion = generateDecayCurve(370, hl, 0.143, 1, 6, 12);
+    const withExcretion = generateDecayCurve(370, hl, 0.143, 1, 6, 12, excretionProfile);
+
+    // t=0에서 동일
+    expect(withExcretion[0].activityMBq).toBe(withoutExcretion[0].activityMBq);
+
+    // t>0에서 배설 포함 시 더 낮은 activity
+    for (let i = 1; i < withExcretion.length; i++) {
+      expect(withExcretion[i].activityMBq).toBeLessThanOrEqual(withoutExcretion[i].activityMBq);
+    }
+  });
+
+  it("should have decreasing activity with excretion profile", () => {
+    const excretionProfile: ExcretionPoint[] = [
+      { timeHours: 0, cumulativeExcreted: 0 },
+      { timeHours: 1, cumulativeExcreted: 0.10 },
+      { timeHours: 4, cumulativeExcreted: 0.30 },
+      { timeHours: 12, cumulativeExcreted: 0.40 },
+    ];
+    const data = generateDecayCurve(370, 1.83, 0.143, 1, 12, 24, excretionProfile);
+    for (let i = 1; i < data.length; i++) {
+      expect(data[i].activityMBq).toBeLessThanOrEqual(data[i - 1].activityMBq);
     }
   });
 });

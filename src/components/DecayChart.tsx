@@ -11,7 +11,7 @@ import {
   ResponsiveContainer,
   Legend,
 } from "recharts";
-import { NUCLIDES, DOSE_LIMITS } from "@/data/nuclides";
+import { NUCLIDES, DOSE_LIMITS, PATIENT_DOSE_COEFFICIENTS } from "@/data/nuclides";
 import type { CalculationInput, ExaminationWithMeta, PatientInfo } from "@/types/nuclide";
 import {
   generateDecayCurve,
@@ -44,6 +44,11 @@ export default function DecayChart({ input, examinations, patient }: DecayChartP
     baseBioHL != null ? adjustBiologicalHalfLife(baseBioHL, patient) : undefined;
   const effectiveHL = calcEffectiveHalfLife(nuclide.halfLifeHours, adjustedBioHL);
 
+  // 배설 프로파일: 있으면 물리적 반감기 + 배설 모델, 없으면 유효반감기 모델
+  const doseCoeff = PATIENT_DOSE_COEFFICIENTS[exam.id];
+  const excretionProfile = doseCoeff?.excretionProfile;
+  const curveHL = excretionProfile ? nuclide.halfLifeHours : effectiveHL;
+
   // 가장 긴 안전 시점의 1.2배를 그래프 범위로 설정
   const maxSafeTime = Math.max(
     ...DOSE_LIMITS.map((limit) =>
@@ -52,7 +57,8 @@ export default function DecayChart({ input, examinations, patient }: DecayChartP
         nuclide.gammaConstant,
         limit.doseRateLimit,
         input.distanceM,
-        effectiveHL,
+        curveHL,
+        excretionProfile,
       ),
     ),
   );
@@ -61,11 +67,12 @@ export default function DecayChart({ input, examinations, patient }: DecayChartP
 
   const data = generateDecayCurve(
     input.administeredDoseMBq,
-    effectiveHL,
+    curveHL,
     nuclide.gammaConstant,
     input.distanceM,
     totalHours,
     120,
+    excretionProfile,
   );
 
   // X축 레이블 포맷
